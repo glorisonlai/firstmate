@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Send one line of literal text to a crewmate window, then Enter.
 # Usage: fm-send.sh <window> <text...>
-#   <window> may be a bare firstmate window name (fm-xyz), resolved through
-#   this home's state/<id>.meta, or explicit session:window.
+#   <window> may be a bare firstmate target name (fm-xyz), resolved through
+#   this home's state/<id>.meta, or an explicit session:window / cmux:... target.
 # Special keys instead of text: fm-send.sh <window> --key Escape   (or Enter, C-c, ...)
 #
 # Text submission is verified: the line is typed ONCE, then Enter is sent and
@@ -36,6 +36,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$SCRIPT_DIR/fm-tmux-lib.sh"
+# shellcheck source=bin/fm-terminal-lib.sh
+. "$SCRIPT_DIR/fm-terminal-lib.sh"
 # shellcheck source=bin/fm-marker-lib.sh
 . "$SCRIPT_DIR/fm-marker-lib.sh"
 
@@ -93,7 +95,7 @@ case "$RAW_TARGET" in
 esac
 
 if [ "${1:-}" = "--key" ]; then
-  tmux send-keys -t "$T" "$2"
+  fm_target_send_key "$T" "$2"
 else
   # Slash commands open a completion popup in some TUIs (verified on codex);
   # submitting too fast selects nothing, so give the popup time to settle before
@@ -112,6 +114,13 @@ else
   esac
   retries=${FM_SEND_RETRIES:-3}
   sleep_s=${FM_SEND_SLEEP:-0.4}
+  if fm_target_is_cmux "$T"; then
+    fm_target_send_text "$T" "$MARK_PREFIX$*" || { echo "error: text not sent to $T (cmux send failed)" >&2; exit 1; }
+    sleep "$settle"
+    fm_target_send_key "$T" Enter || { echo "error: Enter not sent to $T (cmux send-key failed)" >&2; exit 1; }
+    [ "${FM_SEND_SETTLE:-1}" = 0 ] || sleep "${FM_SEND_SETTLE:-1}"
+    exit 0
+  fi
   # Type once, submit, verify. Lenient: only a positively-confirmed swallow
   # (text still in the composer) is an error; an unreadable pane is assumed sent.
   verdict=$(fm_tmux_submit_core "$T" "$MARK_PREFIX$*" "$retries" "$sleep_s" "$settle")

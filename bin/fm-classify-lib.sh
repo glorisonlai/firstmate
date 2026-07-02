@@ -50,7 +50,7 @@ status_is_captain_relevant() {
   printf '%s' "$line" | grep -qiE "${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
 }
 
-# task id from a tmux window name "<session>:fm-<id>" -> "<id>"
+# task id from a visible target whose final component is "fm-<id>"
 window_to_task() {
   local w=$1 t
   t="${w##*:}"; t="${t#fm-}"; printf '%s' "$t"

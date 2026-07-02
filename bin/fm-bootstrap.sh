@@ -132,6 +132,7 @@ secondmate_sync() {
 install_cmd() {
   case "$1" in
     tmux|node|gh|curl|jq) echo "brew install $1  # or the platform's package manager" ;;
+    cmux) echo "brew install --cask cmux  # or install Cmux and ensure cmux is on PATH" ;;
     treehouse) echo "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh" ;;
     no-mistakes) echo "curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh" ;;
     gh-axi|chrome-devtools-axi|lavish-axi) echo "npm install -g $1 && $1 setup hooks" ;;
@@ -139,7 +140,12 @@ install_cmd() {
   esac
 }
 
-TOOLS="tmux node gh treehouse no-mistakes gh-axi chrome-devtools-axi lavish-axi"
+case "${FM_CREW_TERMINAL:-tmux}" in
+  cmux) TERMINAL_TOOL=cmux ;;
+  tmux|'') TERMINAL_TOOL=tmux ;;
+  *) TERMINAL_TOOL=tmux ;;
+esac
+TOOLS="$TERMINAL_TOOL node gh treehouse no-mistakes gh-axi chrome-devtools-axi lavish-axi"
 NO_MISTAKES_MIN_MAJOR=1
 NO_MISTAKES_MIN_MINOR=31
 NO_MISTAKES_MIN_PATCH=2

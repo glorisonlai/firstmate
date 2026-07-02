@@ -26,10 +26,12 @@
 #                  turn-end signal rides the launch command, e.g. codex -c notify=[...])
 #     __PIEXT__    absolute path to state/<task-id>.pi-ext.ts (pi turn-end extension,
 #                  written by this script; outside the worktree to avoid pi's trust gate)
+#   Set FM_CREW_TERMINAL=cmux to launch each direct report in a Cmux workspace
+#   instead of a tmux window. The default remains tmux.
 # Per-harness turn-end hooks are installed automatically; some live outside the worktree.
 # grok uses a firstmate-owned global hook under ${GROK_HOME:-$HOME/.grok}/hooks
 # plus a gitignored .fm-grok-turnend worktree pointer and a state token.
-# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> mode=<mode> yolo=<on|off> window=<session:window> worktree=<path>
+# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> mode=<mode> yolo=<on|off> window=<target> worktree=<path>
 # mode/yolo are resolved per-project from data/projects.md for ship/scout tasks;
 # secondmate spawns record mode=secondmate, yolo=off, home=, and projects=.
 set -eu
@@ -43,6 +45,8 @@ PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 SUB_HOME_MARKER=".fm-secondmate-home"
 # shellcheck source=bin/fm-ff-lib.sh
 . "$SCRIPT_DIR/fm-ff-lib.sh"
+# shellcheck source=bin/fm-terminal-lib.sh
+. "$SCRIPT_DIR/fm-terminal-lib.sh"
 # Skip the watcher guard when re-exec'd for one pair of a batch (FM_SPAWN_NO_GUARD is
 # set by the batch loop below), so the guard runs once for the batch, not once per pair.
 [ -n "${FM_SPAWN_NO_GUARD:-}" ] || "$FM_ROOT/bin/fm-guard.sh" || true
@@ -352,46 +356,89 @@ else
 fi
 [ -f "$BRIEF" ] || { echo "error: no brief at $BRIEF" >&2; exit 1; }
 
-# Same session when firstmate already runs inside tmux; dedicated session otherwise.
-if [ -n "${TMUX:-}" ]; then
-  SES=$(tmux display-message -p '#S')
-else
-  tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
-  SES=firstmate
-fi
-
+mkdir -p "$STATE"
 W="fm-$ID"
-T="$SES:$W"
-if tmux list-windows -t "$SES" -F '#{window_name}' | grep -qx "$W"; then
-  echo "error: window $T already exists" >&2
-  exit 1
+TERMINAL=${FM_CREW_TERMINAL:-tmux}
+case "$TERMINAL" in
+  tmux|cmux) ;;
+  *) echo "error: unknown FM_CREW_TERMINAL '$TERMINAL' (expected tmux or cmux)" >&2; exit 1 ;;
+esac
+
+if [ "$TERMINAL" = cmux ]; then
+  command -v cmux >/dev/null 2>&1 || { echo "error: FM_CREW_TERMINAL=cmux but cmux is not on PATH" >&2; exit 1; }
 fi
 
-tmux new-window -d -t "$SES" -n "$W" -c "$PROJ_ABS"
-if [ "$KIND" != secondmate ]; then
-  tmux send-keys -t "$T" 'treehouse get' Enter
-
-  # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
-  for _ in $(seq 1 60); do
-    p=$(tmux display-message -p -t "$T" '#{pane_current_path}' 2>/dev/null || true)
-    if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
-      WT="$p"
-      break
-    fi
-    sleep 1
-  done
-  if [ -z "$WT" ]; then
-    echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
+# Create a tmux window for $W at $PROJ_ABS and set $T. (tmux backend only.)
+tmux_new_target_window() {
+  # Same session when firstmate already runs inside tmux; dedicated session otherwise.
+  if [ -n "${TMUX:-}" ]; then
+    SES=$(tmux display-message -p '#S')
+  else
+    tmux has-session -t firstmate 2>/dev/null || tmux new-session -d -s firstmate
+    SES=firstmate
+  fi
+  T="$SES:$W"
+  if tmux list-windows -t "$SES" -F '#{window_name}' | grep -qx "$W"; then
+    echo "error: window $T already exists" >&2
     exit 1
+  fi
+  tmux new-window -d -t "$SES" -n "$W" -c "$PROJ_ABS"
+}
+
+# Release a cmux-leased worktree (best effort); used on abort paths before $T exists.
+cmux_release_lease() {  # <worktree>
+  ( cd "$PROJ_ABS" && treehouse return --force "$1" >/dev/null 2>&1 || true )
+}
+
+if [ "$KIND" = secondmate ]; then
+  # Secondmate: no worktree; the target opens directly in the home (PROJ_ABS).
+  if [ "$TERMINAL" = cmux ]; then
+    WS=$(fm_cmux_new_workspace "$W" "$PROJ_ABS") || exit 1
+    T="cmux:$WS:$W"
+  else
+    tmux_new_target_window
+  fi
+else
+  # First-time worktree setup for a large repo (deps, build cache) can take well
+  # over a minute, so the wait is configurable and defaults generously.
+  WT_TIMEOUT=${FM_SPAWN_WORKTREE_TIMEOUT:-180}
+  if [ "$TERMINAL" = cmux ]; then
+    # Cmux cannot reliably drive an interactive `treehouse get` (keystroke
+    # submission into a freshly-created workspace is lossy) nor read an unfocused
+    # surface, so acquire the worktree DETERMINISTICALLY in this shell instead of
+    # probing the terminal: `treehouse get --lease` sets the worktree up and
+    # prints ONLY its absolute path to stdout (banners go to stderr). The
+    # workspace is opened directly inside it below, and teardown's existing
+    # `treehouse return` releases the lease exactly as it frees a pooled worktree.
+    WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$W" 2>/dev/null | tail -n 1)
+    if [ -z "$WT" ] || [ ! -d "$WT" ]; then
+      echo "error: treehouse get --lease did not yield a worktree for $PROJ_ABS (resolved '${WT:-none}')" >&2
+      exit 1
+    fi
+  else
+    tmux_new_target_window
+    tmux send-keys -t "$T" 'treehouse get' Enter
+
+    # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
+    for _ in $(seq 1 "$WT_TIMEOUT"); do
+      p=$(tmux display-message -p -t "$T" '#{pane_current_path}' 2>/dev/null || true)
+      if [ -n "$p" ] && [ "$p" != "$PROJ_ABS" ]; then
+        WT="$p"
+        break
+      fi
+      sleep 1
+    done
+    if [ -z "$WT" ]; then
+      echo "error: treehouse get did not enter a worktree within ${WT_TIMEOUT}s; inspect target $T" >&2
+      exit 1
+    fi
   fi
 
   # Isolation guard: refuse to launch unless WT is a genuine, ISOLATED worktree -
   # a real git worktree root, distinct from the project's primary checkout
-  # (PROJ_ABS). Firstmate is a treehouse-pooled repo of itself, so a treehouse-get
-  # misfire can leave the pane in (or in a subdir of, or a symlink to) the primary
-  # checkout; branching/committing there would tangle the primary onto a feature
-  # branch (see fm-tangle-lib.sh). The wait loop above only proves the pane left
-  # PROJ_ABS's exact path; this proves it landed in a true, separate worktree.
+  # (PROJ_ABS). Firstmate is a treehouse-pooled repo of itself, so a treehouse
+  # misfire could otherwise leave work in the primary checkout and tangle it onto
+  # a feature branch (see fm-tangle-lib.sh).
   wt_real=
   if ! wt_real=$(cd "$WT" 2>/dev/null && pwd -P); then
     wt_real=
@@ -406,15 +453,21 @@ if [ "$KIND" != secondmate ]; then
     wt_top_real=
   fi
   if [ -z "$wt_real" ] || [ -z "$wt_top_real" ] || [ "$wt_real" != "$wt_top_real" ] || [ "$wt_real" = "$proj_real" ]; then
-    echo "error: treehouse get did not yield an isolated worktree (resolved '$WT'; worktree root '${wt_top:-none}'; primary '$PROJ_ABS'); refusing to launch to avoid tangling the primary checkout. Inspect window $T" >&2
+    echo "error: treehouse get did not yield an isolated worktree (resolved '$WT'; worktree root '${wt_top:-none}'; primary '$PROJ_ABS'); refusing to launch to avoid tangling the primary checkout." >&2
+    [ "$TERMINAL" = cmux ] && cmux_release_lease "$WT"
     exit 1
+  fi
+
+  # cmux: WT is validated; open the workspace directly inside it now.
+  if [ "$TERMINAL" = cmux ]; then
+    WS=$(fm_cmux_new_workspace "$W" "$WT") || { cmux_release_lease "$WT"; exit 1; }
+    T="cmux:$WS:$W"
   fi
 fi
 
 # Per-harness turn-end hook: a file that touches state/<id>.turn-ended when the
 # agent finishes a turn. Worktree-resident hooks are kept out of git's view so
 # they never block teardown's dirty check or leak into a commit.
-mkdir -p "$STATE"
 STATE_REAL=$(cd "$STATE" && pwd -P)
 TURNEND="$STATE_REAL/$ID.turn-ended"
 exclude_path() {
@@ -535,6 +588,7 @@ fi
   echo "worktree=$WT"
   echo "project=$PROJ_ABS"
   echo "harness=$HARNESS"
+  echo "terminal=$TERMINAL"
   echo "kind=$KIND"
   echo "mode=$MODE"
   echo "yolo=$YOLO"
@@ -554,8 +608,8 @@ if [ "$KIND" = secondmate ]; then
   sq_home=$(shell_quote "$PROJ_ABS")
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_HOME=$sq_home $LAUNCH"
 fi
-tmux send-keys -t "$T" -l "$LAUNCH"
+fm_target_send_text "$T" "$LAUNCH"
 sleep 0.3
-tmux send-keys -t "$T" Enter
+fm_target_send_key "$T" Enter
 
 echo "spawned $ID harness=$HARNESS kind=$KIND mode=$MODE yolo=$YOLO window=$T worktree=$WT"
