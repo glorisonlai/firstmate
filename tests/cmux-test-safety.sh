@@ -30,7 +30,7 @@ cmux_refuse_if_unsafe() {  # <workspace_id> <want_label>
     *) echo "cmux safety guard: refusing - label '$want_label' does not carry the fm-test- prefix" >&2; return 1 ;;
   esac
   want_title=$(fm_backend_cmux_scoped_title "$want_label")
-  title=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null | jq -r --arg id "$wsid" '.workspaces[]? | select(.id == $id) | .title' 2>/dev/null)
+  title=$(fm_backend_cmux_cli list-workspaces --json --id-format uuids 2>/dev/null | jq -r --arg id "$wsid" '.workspaces[]? | select(.id == $id) | .title' 2>/dev/null)
   if [ "$title" != "$want_title" ]; then
     echo "cmux safety guard: refusing - workspace $wsid title '${title:-<not found>}' does not match expected '$want_title'" >&2
     return 1

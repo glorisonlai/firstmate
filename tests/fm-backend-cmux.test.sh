@@ -474,26 +474,33 @@ test_create_task_refuses_duplicate_label() {
 }
 
 test_create_task_creates_and_parses_ids() {
-  local dir fb out title
+  local dir fb out title log_text
   dir="$TMP_ROOT/create-task"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-newtask)
   # 1: workspace list --json (pre-create duplicate check) -> no match
   printf '{"workspaces":[]}' > "$dir/responses/1.out"
-  # 2: new-workspace (silent on success)
-  # 3: workspace list --json (post-create id resolution) -> match
-  cmux_workspace_list_response "$dir" 3 "bbbbbbbb-1111-1111-1111-111111111111" "$title"
-  # 4: list-panes --json --id-format uuids -> default surface id
-  cmux_panes_response "$dir" 4 "cccccccc-2222-2222-2222-222222222222"
+  # 2: current-workspace --id-format uuids -> previous captain workspace
+  printf 'aaaaaaaa-0000-0000-0000-000000000000\n' > "$dir/responses/2.out"
+  # 3: new-workspace (silent on success)
+  # 4: workspace list --json (post-create id resolution) -> match
+  cmux_workspace_list_response "$dir" 4 "bbbbbbbb-1111-1111-1111-111111111111" "$title"
+  # 5: list-panes --json --id-format uuids -> default surface id
+  cmux_panes_response "$dir" 5 "cccccccc-2222-2222-2222-222222222222"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-newtask /tmp/proj' "$ROOT" )
   [ "$out" = "bbbbbbbb-1111-1111-1111-111111111111 cccccccc-2222-2222-2222-222222222222" ] \
     || fail "create_task should echo '<workspace_id> <surface_id>', got '$out'"
-  assert_contains "$(cat "$dir/log")" $'\x1f''new-workspace'$'\x1f''--name'$'\x1f'"$title"$'\x1f''--cwd'$'\x1f''/tmp/proj' \
+  log_text=$(cat "$dir/log")
+  assert_contains "$log_text" $'\x1f''current-workspace' \
+    "create_task did not capture the previously selected cmux workspace"
+  assert_contains "$log_text" $'\x1f''new-workspace'$'\x1f''--name'$'\x1f'"$title"$'\x1f''--cwd'$'\x1f''/tmp/proj' \
     "create_task did not call new-workspace with the right name/cwd"
-  assert_contains "$(cat "$dir/log")" $'\x1f''--focus'$'\x1f''false' \
-    "create_task did not pass --focus false"
-  pass "fm_backend_cmux_create_task: creates a workspace and parses workspace_id/surface_id from list responses"
+  assert_contains "$log_text" $'\x1f''--focus'$'\x1f''true' \
+    "create_task did not pass --focus true to instantiate the terminal surface"
+  assert_contains "$log_text" $'\x1f''select-workspace'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000' \
+    "create_task did not restore the previously selected workspace"
+  pass "fm_backend_cmux_create_task: creates a focused workspace, resolves ids, and restores prior focus"
 }
 
 # --- target_ready / capture ---------------------------------------------------
@@ -522,7 +529,7 @@ test_target_ready_checks_expected_label() {
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
   expect_code 0 $? "target_ready should succeed when the workspace title matches the expected label"
-  cmux_assert_call_order "$dir/log" $'\x1f''workspace'$'\x1f''list' $'\x1f''list-panes' \
+  cmux_assert_call_order "$dir/log" $'\x1f''list-workspaces' $'\x1f''list-panes' \
     "target_ready did not check the label before list-panes"
   pass "fm_backend_cmux_target_ready: verifies the workspace title against the expected label first"
 }
@@ -946,16 +953,16 @@ test_window_of_workspace_finds_window_and_count() {
   dir="$TMP_ROOT/win-of-ws"; mkdir -p "$dir/responses"
   # 1: list-windows --json -> two windows
   cmux_windows_response "$dir" 1 "e1111111-0000-0000-0000-000000000000" 2 "e2222222-0000-0000-0000-000000000000" 2
-  # 2: workspace list --window e1111111 -> does NOT contain the target
+  # 2: list-workspaces --window e1111111 -> does NOT contain the target
   cmux_workspace_list_response "$dir" 2 "ffffffff-0000-0000-0000-000000000000" "other"
-  # 3: workspace list --window e2222222 -> contains the target
+  # 3: list-workspaces --window e2222222 -> contains the target
   cmux_workspace_list_response "$dir" 3 "aaaaaaaa-0000-0000-0000-000000000000" "the-task"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_window_of_workspace "aaaaaaaa-0000-0000-0000-000000000000"' "$ROOT" )
   [ "$out" = "e2222222-0000-0000-0000-000000000000 1" ] \
     || fail "window_of_workspace should echo the owning window and its matched-list count, got '$out'"
-  cmux_assert_call_order "$dir/log" $'\x1f''list-windows' $'\x1f''workspace'$'\x1f''list'$'\x1f''--json'$'\x1f''--id-format'$'\x1f''uuids'$'\x1f''--window'$'\x1f''e1111111-0000-0000-0000-000000000000' \
+  cmux_assert_call_order "$dir/log" $'\x1f''list-windows' $'\x1f''list-workspaces'$'\x1f''--json'$'\x1f''--id-format'$'\x1f''uuids'$'\x1f''--window'$'\x1f''e1111111-0000-0000-0000-000000000000' \
     "window_of_workspace did not list windows before scanning per-window workspaces"
   pass "fm_backend_cmux_window_of_workspace: walks windows and counts the membership-confirming workspace list"
 }
@@ -981,7 +988,7 @@ test_kill_closes_workspace_directly_when_not_last() {
   dir="$TMP_ROOT/kill-workspace"; mkdir -p "$dir/responses"
   # 1: list-windows -> the owning window has 2 workspaces (target is NOT last)
   cmux_windows_response "$dir" 1 "eeeeeeee-0000-0000-0000-000000000000" 2
-  # 2: workspace list --window eeeeeeee -> contains the target
+  # 2: list-workspaces --window eeeeeeee -> contains the target
   cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "the-task" "ffffffff-0000-0000-0000-000000000000" "other"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
@@ -1002,7 +1009,7 @@ test_kill_adds_sibling_when_last_in_window() {
   local dir fb
   dir="$TMP_ROOT/kill-last-in-window"; mkdir -p "$dir/responses"
   cmux_windows_response "$dir" 1 "eeeeeeee-0000-0000-0000-000000000000" 2
-  # 2: workspace list --window eeeeeeee -> contains the target
+  # 2: list-workspaces --window eeeeeeee -> contains the target
   cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "the-task"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
@@ -1023,7 +1030,7 @@ test_kill_adds_sibling_when_last_in_window() {
 test_kill_is_best_effort_when_close_workspace_fails() {
   local dir fb
   dir="$TMP_ROOT/kill-workspace-fail"; mkdir -p "$dir/responses"
-  # 1: list-windows (not last), 2: workspace list --window, 3: close-workspace fails
+  # 1: list-windows (not last), 2: list-workspaces --window, 3: close-workspace fails
   cmux_windows_response "$dir" 1 "eeeeeeee-0000-0000-0000-000000000000" 2
   cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "the-task" "ffffffff-0000-0000-0000-000000000000" "other"
   printf '1\n' > "$dir/responses/3.exit"
@@ -1042,12 +1049,12 @@ test_kill_recovers_stale_target_by_label() {
   local dir fb title
   dir="$TMP_ROOT/kill-stale-target"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  # target_ready label recovery: 1 workspace list (title lookup, misses stale id),
-  # 2 workspace list (id-for-label -> refreshed id), 3 list-panes (surface id).
+  # target_ready label recovery: 1 list-workspaces (title lookup, misses stale id),
+  # 2 list-workspaces (id-for-label -> refreshed id), 3 list-panes (surface id).
   cmux_workspace_list_response "$dir" 1 "cccccccc-2222-2222-2222-222222222222" "$title"
   cmux_workspace_list_response "$dir" 2 "cccccccc-2222-2222-2222-222222222222" "$title"
   cmux_panes_response "$dir" 3 "dddddddd-3333-3333-3333-333333333333"
-  # window_of_workspace on the REFRESHED id: 4 list-windows (not last), 5 workspace list --window.
+  # window_of_workspace on the REFRESHED id: 4 list-windows (not last), 5 list-workspaces --window.
   cmux_windows_response "$dir" 4 "eeeeeeee-0000-0000-0000-000000000000" 2
   cmux_workspace_list_response "$dir" 5 "cccccccc-2222-2222-2222-222222222222" "$title" "ffffffff-0000-0000-0000-000000000000" "other"
   fb=$(make_cmux_fakebin "$dir")
@@ -1071,7 +1078,7 @@ test_list_live_filters_by_title_prefix() {
   other_root="$dir/other-root"; mkdir -p "$other_root"
   title=$(cmux_expected_scoped_title fm-task1)
   other_title=$(cmux_expected_scoped_title fm-task2 "$ROOT" "$other_root")
-  # 1: workspace list --json --id-format uuids -> one in-home task, two unrelated
+  # 1: list-workspaces --json --id-format uuids -> one in-home task, two unrelated
   cmux_workspace_list_response "$dir" 1 \
     "aaaaaaaa-0000-0000-0000-000000000000" "$title" \
     "dddddddd-8888-8888-8888-888888888888" "$other_title" \

@@ -163,7 +163,7 @@ pass "real cmux: window_of_workspace locates a task workspace's window and count
 
 fm_backend_cmux_kill "$TARGET"
 sleep 0.5
-STILL_LIVE=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null | jq -r --arg id "$WS1" '.workspaces[]? | select(.id == $id) | .id' 2>/dev/null)
+STILL_LIVE=$(fm_backend_cmux_cli list-workspaces --json --id-format uuids 2>/dev/null | jq -r --arg id "$WS1" '.workspaces[]? | select(.id == $id) | .id' 2>/dev/null)
 [ -z "$STILL_LIVE" ] || fail "kill did not remove the whole task workspace"
 WS1=""
 # Best-effort contract: killing an already-gone target must not error.

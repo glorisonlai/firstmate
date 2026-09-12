@@ -42,23 +42,22 @@
 #      with zellij's own pwd-marker-probe workaround, reused verbatim in
 #      spirit (fm_backend_cmux_current_path below).
 #   3. `read-screen --lines N` has NO herdr-style small-N empty-result bug -
-#      verified N=1..10 all return correctly-clamped, non-empty content. The
-#      "fetch generous, trim locally" pattern is still used for consistency
-#      and because the actual viewport height (not a bug - real behavior) can
-#      still cap a single `read-screen` call below a caller's requested bound.
-#      A DIFFERENT, unanticipated read-screen pitfall surfaced only once real
-#      spawn-shaped call sequences were exercised (not caught by the original
-#      Phase 1 pass, which happened to test against surfaces that already had
-#      output): read-screen against a genuinely FRESH surface that has never
-#      been written to yet fails outright with `internal_error: Failed to
-#      read terminal text`, for every --lines value and no matter how long
-#      you wait, until at least one `send` actually writes to it - after
-#      which it becomes reliably readable forever. This ruled out read-screen
-#      as fm_backend_cmux_target_ready's liveness probe (the design sketch's
-#      original suggestion): the very first send on a freshly created task
-#      would fail its own pre-flight readiness check. `list-panes` has no such
-#      gap and is used instead (fm_backend_cmux_surface_exists), mirroring
-#      zellij's own structural pane_exists check.
+#      verified N=1..10 all return correctly-clamped, non-empty content once
+#      the terminal surface exists and has produced text. The "fetch generous,
+#      trim locally" pattern is still used for consistency and because the
+#      actual viewport height (not a bug - real behavior) can still cap a
+#      single `read-screen` call below a caller's requested bound. A DIFFERENT,
+#      unanticipated spawn pitfall surfaced only once real spawn-shaped call
+#      sequences were exercised: cmux allocates a new workspace's terminal
+#      surface lazily on first selection. A workspace created unfocused can
+#      appear in workspace/pane listings while no readable terminal surface is
+#      actually instantiated for the agent launch. Spawning therefore creates
+#      with `--focus true`, resolves the live surface, then best-effort restores
+#      the previously selected workspace so the captain sees only a brief
+#      flicker. Target readiness still uses `list-panes`, not `read-screen`,
+#      because a genuinely fresh but allocated surface may return
+#      `internal_error: Failed to read terminal text` until something has been
+#      written.
 #   4. Closing a workspace's LAST surface is a THIRD shape, matching neither
 #      herdr (auto-closes the workspace) nor zellij (leaves a ghost tab):
 #      `close-surface` REFUSES outright with a typed error
@@ -331,7 +330,7 @@ fm_backend_cmux_scoped_title() {  # <fm-task-label>
 # duplicate-check posture.
 fm_backend_cmux_workspace_id_for_label() {  # <label>
   local label=$1
-  fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null \
+  fm_backend_cmux_cli list-workspaces --json --id-format uuids 2>/dev/null \
     | jq -r --arg want "$label" '.workspaces[]? | select(.title == $want) | .id' 2>/dev/null | head -1
 }
 
@@ -343,29 +342,44 @@ fm_backend_cmux_surface_id_for_workspace() {  # <workspace_id>
 
 # fm_backend_cmux_create_task: create the task's workspace (one surface),
 # refusing an existing live <label> (finding #6: cmux enforces no uniqueness
-# itself). Resolves the fresh workspace's default surface via one list-panes
-# call (finding: a freshly created workspace already has exactly one surface,
-# so no separate new-surface call is needed). --focus false is passed for
-# defense in depth though verified to already be the default (finding:
-# workspace/surface/pane create all default focus to false) - no
-# focus-restore dance is needed, unlike zellij. Echoes "<workspace_id>
-# <surface_id>" on success.
+# itself). cmux allocates the new workspace's terminal surface lazily on first
+# selection, so creation MUST explicitly focus the workspace even though the
+# adapter never wants to leave the captain there. The previously selected
+# workspace is captured before create and restored best-effort after the fresh
+# surface is resolved; set FM_CMUX_RESTORE_FOCUS=0 to keep focus on the new task
+# workspace while debugging. Echoes "<workspace_id> <surface_id>" on success.
 fm_backend_cmux_create_task() {  # <label> <cwd>
-  local label=$1 cwd=$2 title dup out wsid sfid
+  local label=$1 cwd=$2 title dup out wsid sfid prev restore_focus
   title=$(fm_backend_cmux_scoped_title "$label")
   dup=$(fm_backend_cmux_workspace_id_for_label "$title")
   if [ -n "$dup" ]; then
     echo "error: cmux workspace '$title' already exists" >&2
     return 1
   fi
-  out=$(fm_backend_cmux_cli new-workspace --name "$title" --cwd "$cwd" --focus false --id-format uuids 2>&1) || {
+  restore_focus=${FM_CMUX_RESTORE_FOCUS:-1}
+  prev=""
+  if [ "$restore_focus" != 0 ]; then
+    prev=$(fm_backend_cmux_cli --id-format uuids current-workspace 2>/dev/null) || prev=""
+  fi
+  out=$(fm_backend_cmux_cli new-workspace --name "$title" --cwd "$cwd" --focus true --id-format uuids 2>&1) || {
     echo "error: cmux new-workspace failed for '$title': $out" >&2
     return 1
   }
   wsid=$(fm_backend_cmux_workspace_id_for_label "$title")
-  [ -n "$wsid" ] || { echo "error: could not resolve a cmux workspace id for '$title' after creation" >&2; return 1; }
+  if [ -z "$wsid" ]; then
+    [ -z "$prev" ] || fm_backend_cmux_cli select-workspace --workspace "$prev" >/dev/null 2>&1 || true
+    echo "error: could not resolve a cmux workspace id for '$title' after creation" >&2
+    return 1
+  fi
   sfid=$(fm_backend_cmux_surface_id_for_workspace "$wsid")
-  [ -n "$sfid" ] || { echo "error: could not resolve the default surface for cmux workspace '$title' ($wsid)" >&2; return 1; }
+  if [ -z "$sfid" ]; then
+    [ -z "$prev" ] || [ "$prev" = "$wsid" ] || fm_backend_cmux_cli select-workspace --workspace "$prev" >/dev/null 2>&1 || true
+    echo "error: could not resolve the default surface for cmux workspace '$title' ($wsid)" >&2
+    return 1
+  fi
+  if [ -n "$prev" ] && [ "$prev" != "$wsid" ]; then
+    fm_backend_cmux_cli select-workspace --workspace "$prev" >/dev/null 2>&1 || true
+  fi
   printf '%s %s' "$wsid" "$sfid"
 }
 
@@ -412,7 +426,7 @@ fm_backend_cmux_target_ready() {  # <target> [expected-label]
   fm_backend_cmux_parse_target "$1" || return 1
   if [ -n "$expected_label" ]; then
     expected_title=$(fm_backend_cmux_scoped_title "$expected_label")
-    title=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null | jq -r --arg id "$FM_BACKEND_CMUX_WORKSPACE" '.workspaces[]? | select(.id == $id) | .title' 2>/dev/null)
+    title=$(fm_backend_cmux_cli list-workspaces --json --id-format uuids 2>/dev/null | jq -r --arg id "$FM_BACKEND_CMUX_WORKSPACE" '.workspaces[]? | select(.id == $id) | .title' 2>/dev/null)
     if [ "$title" = "$expected_title" ]; then
       fm_backend_cmux_surface_exists "$FM_BACKEND_CMUX_WORKSPACE" "$FM_BACKEND_CMUX_SURFACE" && return 0
       wsid=$FM_BACKEND_CMUX_WORKSPACE
@@ -575,7 +589,7 @@ fm_backend_cmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> 
 
 # fm_backend_cmux_window_of_workspace: echo "<window_id> <workspace_count>" for
 # the window that contains <workspace_id>, or nothing if it is not found live.
-# `workspace list --json` with no `--window` is scoped to the CURRENT window
+# `list-workspaces --json` with no `--window` is scoped to the CURRENT window
 # only (verified live), so the containing window is found by walking every
 # window from `list-windows --json` and asking each for its own scoped list.
 # The count comes from the same scoped workspace list that confirms membership.
@@ -584,7 +598,7 @@ fm_backend_cmux_window_of_workspace() {  # <workspace_id> -> "<window_id> <count
   wins=$(fm_backend_cmux_cli list-windows --json --id-format uuids 2>/dev/null) || return 0
   while IFS= read -r wid; do
     [ -n "$wid" ] || continue
-    wss=$(fm_backend_cmux_cli workspace list --json --id-format uuids --window "$wid" 2>/dev/null) || continue
+    wss=$(fm_backend_cmux_cli list-workspaces --json --id-format uuids --window "$wid" 2>/dev/null) || continue
     count=$(printf '%s' "$wss" | jq -er --arg id "$wsid" '
       (.workspaces // []) as $workspaces
       | select(any($workspaces[]?; .id == $id))
@@ -637,7 +651,7 @@ fm_backend_cmux_list_live() {
   local wss wsid title sfid home prefix plain
   home=$(fm_backend_cmux_home_label)
   prefix="fm-$home-"
-  wss=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 0
+  wss=$(fm_backend_cmux_cli list-workspaces --json --id-format uuids 2>/dev/null) || return 0
   while IFS=$'\t' read -r wsid title; do
     [ -n "$wsid" ] || continue
     plain=${title#"$prefix"}

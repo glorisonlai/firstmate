@@ -724,7 +724,7 @@ The fake-Orca suite covers readiness, registration, create response parsing, met
 
 ## cmux
 
-The current compatibility floor is cmux 0.64, and the active live evidence uses 0.64.17 build 97 on macOS aarch64.
+The current compatibility floor is cmux 0.64, the original active live evidence uses 0.64.17 build 97 on macOS aarch64, and focused creation/restoration was reverified with 0.64.10 build 90 on 2026-08-31.
 Real tests use only exact `fm-test-` workspaces guarded by `tests/cmux-test-safety.sh` and never quit or relaunch the captain's app.
 
 ```sh
@@ -732,10 +732,11 @@ cmux version
 cmux ping
 ```
 
-Observed version:
+Observed versions:
 
 ```text
 cmux 0.64.17 (97) [9ed29d81a]
+cmux 0.64.10 (90) [fafa50702]
 ```
 
 Source and live checks established the five control modes:
@@ -754,9 +755,10 @@ Current active CLI findings:
 
 | Guarantee | Command shape | Result |
 | --- | --- | --- |
-| Create | `new-workspace --name <title> --cwd <dir> --focus false --id-format uuids` | Created one workspace with one surface without focusing it. |
-| Fresh readiness | `list-panes --workspace <id> --json --id-format uuids` | Found a brand-new surface before content existed. |
-| Fresh read counterexample | `read-screen` before any write | Returned `internal_error: Failed to read terminal text`. |
+| Create | `new-workspace --name <title> --cwd <dir> --focus true --id-format uuids` | Created one workspace with one surface after selecting it. |
+| Focus restoration | `current-workspace` before create, then `select-workspace --workspace <previous>` after surface resolution | Restored the previously selected workspace so spawn is only a brief focus flicker. |
+| Fresh readiness | `list-panes --workspace <id> --json --id-format uuids` | Found the allocated surface before content existed. |
+| Fresh read counterexample | `read-screen` before any write | May return `internal_error: Failed to read terminal text`; readiness must not depend on it. |
 | Literal send | `send --workspace <id> --surface <id> -- <text>` | Left text unsubmitted. |
 | Keys | `send-key ... enter|escape|ctrl-c` | All shared key operations worked. |
 | Nested cwd | `current_directory` plus foreground subshell | Structured cwd froze; the marker-delimited `pwd` probe found the live cwd. |
@@ -776,7 +778,7 @@ tests/fm-backend-cmux.test.sh
 tests/fm-backend-cmux-smoke.test.sh
 ```
 
-The real smoke proves socket access, fresh readiness, current-path probing, send and keys, bounded capture, title identity, and guarded exact cleanup.
+The real smoke proves socket access, focused creation, fresh readiness, current-path probing, send and keys, bounded capture, title identity, and guarded exact cleanup.
 
 ### Claude composer confirmation
 
