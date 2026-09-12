@@ -4,9 +4,9 @@
 #
 # These tests run the REAL fm-spawn against a fake tmux pane and an isolated
 # git worktree, then drive the generated adapter artifact (the Pi extension,
-# the OpenCode plugin) in a plain Node host, so the artifact, the real
-# bin/fm-busy-event.sh writer, and the real classifier are exercised together
-# with no live harness session.
+# the OMP trusted extension, the OpenCode plugin) in a plain Node host, so the
+# artifact, the real bin/fm-busy-event.sh writer, and the real classifier are
+# exercised together with no live harness session.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -23,7 +23,7 @@ make_spawn_case() {  # <name> <harness> <id>
   home="$case_dir/home"
   proj="$case_dir/project"
   wt="$case_dir/wt"
-  fakebin=$(make_spawn_fakebin "$case_dir/fake" pi opencode claude codex)
+  fakebin=$(make_spawn_fakebin "$case_dir/fake" pi opencode claude codex omp)
   fm_test_spawn_home "$home" "$harness"
   fm_git_worktree "$proj" "$wt" "wt-$name"
   fm_test_spawn_brief "$home" "$id"
@@ -55,7 +55,18 @@ classify() {  # <harness> <id> <state-dir>
 # Node host and fire one lifecycle handler. Modes: agent-start, settle-idle,
 # settle-continuing, turn-end.
 drive_pi_ext() {
-  EXT_PATH="$1" MODE="$2" node --input-type=module 2>&1 <<'EOF'
+  local ext=$1 mode=$2 js
+  js="${ext%.ts}.$mode.mjs"
+  python3 - "$ext" "$js" <<'PY'
+import re
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+src = re.sub(r"^import type [^\n]*\n", "", src, flags=re.M)
+src = src.replace("new Promise<void>", "new Promise")
+src = re.sub(r": (string|any)\b", "", src)
+open(sys.argv[2], "w", encoding="utf-8").write(src)
+PY
+  EXT_PATH="$js" MODE="$mode" node --input-type=module 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
 const mod = await import(pathToFileURL(process.env.EXT_PATH).href);
 const handlers = {};
@@ -147,13 +158,48 @@ test_pi_extension_stale_incarnation_rejected() {
   pass "pi extension events from a superseded incarnation are rejected as stale"
 }
 
+test_omp_extension_semantic_lifecycle() {
+  local rec id=busy-omp-1 out state ext
+  rec=$(make_spawn_case omp-lifecycle omp "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "omp spawn should succeed: $out"
+  state="$HOME_DIR/state"
+  ext="$state/$id.omp-ext.ts"
+  assert_present "$ext" "omp spawn did not write the per-task trusted extension"
+
+  out=$(classify omp "$id" "$state")
+  [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"
+
+  rm -f "$state/$id.turn-ended"
+  out=$(drive_pi_ext "$ext" turn-end) || fail "OMP turn_end drive failed: $out"
+  [ -f "$state/$id.turn-ended" ] || fail "OMP turn_end no longer touches the notification marker"
+  out=$(classify omp "$id" "$state")
+  [ "$out" = "busy fm-spawn" ] || fail "OMP turn_end must stay a notification, not a state edge, got '$out'"
+
+  out=$(drive_pi_ext "$ext" settle-idle) || fail "OMP agent_settled drive failed: $out"
+  out=$(classify omp "$id" "$state")
+  [ "$out" = "idle omp-ext" ] || fail "OMP agent_settled with isIdle must classify 'idle omp-ext', got '$out'"
+
+  out=$(drive_pi_ext "$ext" agent-start) || fail "OMP agent_start drive failed: $out"
+  out=$(classify omp "$id" "$state")
+  [ "$out" = "busy omp-ext" ] || fail "OMP agent_start must classify 'busy omp-ext', got '$out'"
+
+  out=$(drive_pi_ext "$ext" settle-continuing) || fail "OMP continuing settle drive failed: $out"
+  out=$(classify omp "$id" "$state")
+  [ "$out" = "busy omp-ext" ] || fail "OMP settle while another run continues must stay busy, got '$out'"
+  pass "omp trusted extension reports agent_start busy, settles idle via ctx.isIdle(), and keeps turn_end a notification"
+}
+
 # drive_oc_plugin <plugin-path> <events-json-lines...>: load the generated
 # OpenCode plugin in a plain Node host and feed it one event per argument, in
 # order, through the same hooks.event entry OpenCode calls.
 drive_oc_plugin() {
-  local plugin=$1
+  local plugin=$1 js
   shift
-  PLUGIN_PATH="$plugin" node --input-type=module - "$@" 2>&1 <<'EOF'
+  js="${plugin%.js}.$$.$RANDOM.mjs"
+  cp "$plugin" "$js"
+  PLUGIN_PATH="$js" node --input-type=module - "$@" 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
 const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href);
 const hooks = await mod.FmBusyState({});
@@ -315,6 +361,7 @@ test_kimi_and_grok_install_no_unverified_wiring() {
 test_pi_extension_semantic_lifecycle
 test_pi_extension_serializes_settle_before_next_start
 test_pi_extension_stale_incarnation_rejected
+test_omp_extension_semantic_lifecycle
 test_kimi_and_grok_install_no_unverified_wiring
 test_opencode_plugin_semantic_lifecycle
 test_claude_hooks_semantic_lifecycle

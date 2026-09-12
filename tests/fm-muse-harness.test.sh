@@ -18,7 +18,7 @@ set -u
 # versioned muse-bin ancestor these detection cases launch. Drop the ambient
 # markers so the asserted verdict does not depend on which harness launched
 # the suite.
-unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS
+unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS PI_SESSION_FILE PI_ARTIFACTS_DIR PI_EVAL_LOCAL_ROOTS PI_TOOL_BRIDGE_SESSION PI_TOOL_BRIDGE_TOKEN PI_TOOL_BRIDGE_URL
 
 SPAWN="$ROOT/bin/fm-spawn.sh"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
@@ -104,7 +104,11 @@ esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
-  cp "$(command -v bash)" "$fakebin/muse-bin-test-version"
+  cat > "$fakebin/muse-bin-test-version" <<'SH'
+#!/usr/bin/env bash
+exec -a muse-bin-test-version bash "$@"
+SH
+  chmod +x "$fakebin/muse-bin-test-version"
   cat > "$fakebin/muse" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -174,10 +178,9 @@ test_detects_versioned_process_ancestor() {
   dir="$TMP_ROOT/detect"
   mkdir -p "$dir"
   for bin in muse-bin-0.1.0-R708.1 muse-bin-9.9.9-RZZZ.9 muse; do
-    cp "$(command -v bash)" "$dir/$bin"
     out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
-      -u CURSOR_AGENT -u CURSOR_INVOKED_AS \
-      "$dir/$bin" -c "r=\$(\"$HARNESS\"); printf '%s' \"\$r\"")
+      -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u PI_SESSION_FILE -u PI_ARTIFACTS_DIR -u PI_EVAL_LOCAL_ROOTS -u PI_TOOL_BRIDGE_SESSION -u PI_TOOL_BRIDGE_TOKEN -u PI_TOOL_BRIDGE_URL \
+      bash -c 'exec -a "$1" bash -c "r=\$(\"$2\"); printf '\''%s'\'' \"\$r\""' _ "$bin" "$HARNESS")
     [ "$out" = muse ] || fail "fm-harness.sh under process '$bin' reported '$out', expected muse"
   done
   pass "muse is detected through any versioned muse-bin ancestor"
@@ -190,10 +193,9 @@ test_detection_is_anchored() {
   dir="$TMP_ROOT/detect-neg"
   mkdir -p "$dir"
   for bin in musescore amuse notmuse-bin muse-binary muse-bind; do
-    cp "$(command -v bash)" "$dir/$bin"
     out=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
-      -u CURSOR_AGENT -u CURSOR_INVOKED_AS \
-      "$dir/$bin" -c "r=\$(\"$HARNESS\"); printf '%s' \"\$r\"")
+      -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u PI_SESSION_FILE -u PI_ARTIFACTS_DIR -u PI_EVAL_LOCAL_ROOTS -u PI_TOOL_BRIDGE_SESSION -u PI_TOOL_BRIDGE_TOKEN -u PI_TOOL_BRIDGE_URL \
+      bash -c 'exec -a "$1" bash -c "r=\$(\"$2\"); printf '\''%s'\'' \"\$r\""' _ "$bin" "$HARNESS")
     [ "$out" != muse ] || fail "fm-harness.sh misdetected unrelated process '$bin' as muse"
   done
   pass "muse detection does not claim unrelated muse-containing commands"

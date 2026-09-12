@@ -15,14 +15,16 @@
 # decision, so this file delegates to it rather than widening the name match.
 # shellcheck source=bin/fm-cursor-lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/fm-cursor-lib.sh"
+# shellcheck source=bin/fm-omp-lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/fm-omp-lib.sh"
 
 # Known harness command names; extend when a new adapter is verified.
-FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$'
+FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^omp$|^pi$|^pi-signed$'
 
-# The same harnesses as exact executable names. Keep in sync with
-# FM_HARNESS_RE. Used only for the stricter path evidence below, where the
-# loose regex would also match ordinary firstmate paths such as
-# bin/fm-claude-stop-autoarm.sh.
+# Harnesses whose install path component is itself verified evidence. OMP is
+# deliberately absent even though it is a known command name: only an exact
+# basename or a Bun/Node interpreter pointing at an omp script identifies OMP,
+# so arbitrary executables under an "omp" directory cannot claim it.
 FM_HARNESS_NAMES=(claude codex opencode grok kimi pi-signed pi)
 
 # Print the exact harness name carried by executable path $1 - its own basename
@@ -55,8 +57,9 @@ fm_harness_path_name() {  # <path>
 #      argv[0] in `ps -o comm=`, while procps on Linux reports the kernel exec
 #      name and ignores argv[0] entirely, so a version-named Claude Code binary
 #      is identified by its install path on macOS and by argv[0] on Linux.
-#   3. a bare interpreter (node, python) running a harness script path.
-#   4. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
+#   3. a bare interpreter (node, python, bun) running a harness script path.
+#   4. OMP's Bun launcher shape, owned by bin/fm-omp-lib.sh.
+#   5. Cursor's own structural identity, owned by bin/fm-cursor-lib.sh.
 FM_HARNESS_IS_CLAUDE=0
 fm_harness_process_matches() {  # <comm> <args>
   local comm=$1 args=$2 base argv0 name
@@ -80,6 +83,7 @@ fm_harness_process_matches() {  # <comm> <args>
       fi
       ;;
   esac
+  fm_omp_process_matches "$comm" "$args" "$argv0" && return 0
   # Cursor: its own owner decides, from Cursor's name or versioned install tree
   # in the command path or argv[0]. Without this a Cursor primary can never
   # locate its own harness in the ancestry, so every session start refuses the

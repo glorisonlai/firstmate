@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Detect the agent harness this process tree runs on.
-# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|muse|unknown
+# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|muse|omp|unknown
 #        fm-harness.sh crew             print the effective CREWMATE harness
 #                                        (config/crew-harness; "default" resolves to own)
 #        fm-harness.sh secondmate       print the harness the PRIMARY uses to launch
@@ -29,11 +29,42 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-cursor-lib.sh
 . "$SCRIPT_DIR/fm-cursor-lib.sh"
+# shellcheck source=bin/fm-omp-lib.sh
+. "$SCRIPT_DIR/fm-omp-lib.sh"
+
+detect_omp_own_by_ancestry() {
+  [ "${FM_TEST_DISABLE_OMP_ANCESTRY:-0}" != 1 ] || return 1
+  local pid=$$ comm args argv0 base
+  for _ in 1 2 3 4 5 6 7 8; do
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
+    args=$(ps -o args= -p "$pid" 2>/dev/null)
+    argv0=$(fm_cursor_argv0_for_pid "$pid" "$comm" 2>/dev/null || true)
+    if fm_omp_process_matches "$comm" "$args" "$argv0"; then
+      echo omp
+      return 0
+    fi
+    if fm_cursor_process_matches "$comm" '' "$argv0"; then
+      return 1
+    fi
+    base=$(basename -- "$comm")
+    case "$base" in
+      *claude*|*codex*|*opencode*|*grok*|kimi|muse|muse-bin-*|cursor-agent|pi-signed|pi) return 1 ;;
+      node*|python*)
+        case "$args" in
+          *claude*|*codex*|*opencode*|*grok*|*cursor-agent*|*" pi "*|*/pi) return 1 ;;
+        esac
+        ;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] || break
+  done
+  return 1
+}
 
 detect_own() {
   # Layer 1: environment markers for verified harnesses.
   # Keep marker detection before ancestry detection as an explicit precedence rule.
-  # Claude, Pi, Grok, and Cursor set verified markers of their own; codex,
+  # Claude, Pi, Grok, Cursor, and OMP set verified markers of their own; codex,
   # opencode, Kimi, and Muse are markerless, so a foreign marker retained in a terminal
   # multiplexer's stored environment can silently misidentify one of them before
   # ancestry is consulted. This is a precedence hazard, not evidence that
@@ -46,10 +77,13 @@ detect_own() {
   # at the launch boundary. Both are kept: the launch sanitization only covers
   # sessions fm-spawn started, while this ordering also covers a cursor session
   # a human started by hand. Verified live on cursor-agent 2026.08.11-e8db854:
-  # CURSOR_INVOKED_AS=cursor-agent is set on the agent process itself, and
-  # CURSOR_AGENT=1 is set for the child/tool processes this script runs as.
+  # CURSOR_INVOKED_AS=cursor-agent is set on the agent process itself, and CURSOR_AGENT=1 is set for child/tool processes.
   [ "${CURSOR_AGENT:-}" = "1" ] && { echo cursor; return; }
   [ "${CURSOR_INVOKED_AS:-}" = "cursor-agent" ] && { echo cursor; return; }
+  # OMP is checked before Claude because an OMP session launched from a Claude
+  # environment can retain CLAUDECODE=1 while the nearest real harness in the
+  # process ancestry is still OMP.
+  if fm_omp_env_matches || detect_omp_own_by_ancestry >/dev/null; then echo omp; return; fi
   [ "${CLAUDECODE:-}" = "1" ] && { echo claude; return; }
   if [ "${PI_CODING_AGENT:-}" = "true" ]; then
     if [ "${FM_PI_HARNESS:-}" = pi-signed ]; then echo pi-signed; else echo pi; fi
@@ -72,7 +106,8 @@ detect_own() {
   # by ancestry alone below. Do NOT promote MUSE_CURRENT_SESSION_LOG to a marker
   # without verifying it reaches children AND that it cannot survive in a
   # multiplexer's stored environment, which is the precedence hazard above.
-  # Layer 2: walk the parent chain and match the command name.
+  # Layer 2: walk the parent chain and match the command name or verified wrapper
+  # shape.
   local pid=$$ comm args argv0
   for _ in 1 2 3 4 5 6 7 8; do
     comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
@@ -95,7 +130,8 @@ detect_own() {
       muse|muse-bin-*) echo muse; return ;;
       pi-signed) echo pi; return ;;
       pi) echo pi; return ;;
-      node*|python*)
+      omp) echo omp; return ;;
+      node*|python*|bun)
         # Bare interpreter: match the harness name in its script path.
         args=$(ps -o args= -p "$pid" 2>/dev/null)
         case "$args" in
@@ -104,7 +140,11 @@ detect_own() {
           *opencode*) echo opencode; return ;;
           *grok*) echo grok; return ;;
           *" pi "*|*/pi) echo pi; return ;;
-        esac ;;
+        esac
+        if fm_omp_process_matches "$comm" "$args" "$argv0"; then
+          echo omp
+          return
+        fi ;;
     esac
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
     if [ -z "$pid" ] || [ "$pid" -le 1 ]; then

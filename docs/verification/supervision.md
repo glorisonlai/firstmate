@@ -10,6 +10,9 @@ Task-specific chronology, temporary paths, run identifiers, and delivery transcr
 
 The cross-harness transport pass ran on 2026-07-17 with Codex 0.144.4, Grok 0.2.103, OpenCode 1.17.18, Pi 0.80.10, and the tracked Claude hook wiring.
 
+OMP process identity was added on 2026-08-31 from an OMP-launched Firstmate session whose process ancestry reported `bun /Users/glorisonlai/.bun/bin/omp`; `bin/fm-harness.sh` and `bin/fm-lock.sh status` both resolved that session as `omp` after the change.
+OMP uses the same bounded foreground checkpoint supervision shape as Codex until a dedicated push-based primary extension is verified.
+
 Codex command shape:
 
 ```sh

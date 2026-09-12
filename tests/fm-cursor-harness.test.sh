@@ -164,6 +164,10 @@ test_tmux_classifies_cursor_pane_without_inferring_dead() {
     # `other` into `ambiguous`, never `dead`.
     [ "$(fm_backend_tmux_classify_process_name node /usr/bin/node)" = other ] \
       || fail "an unrelated node must stay 'other', never agent"
+    [ "$(fm_backend_tmux_classify_process_name bun "$bin/omp")" = agent ] \
+      || fail "an omp pane reported as bun must classify agent"
+    [ "$(fm_backend_tmux_classify_process_name bun /tmp/compile-component.js)" = other ] \
+      || fail "an unrelated bun script must stay 'other', never agent"
     [ "$(fm_backend_tmux_classify_process_name agent /usr/local/bin/agent)" = other ] \
       || fail "an unrelated agent must stay 'other', never agent"
     # Neighbours must not regress.
@@ -186,10 +190,10 @@ test_cursor_marker_outranks_inherited_claudecode() {
   # Both cursor markers stand alone, and neither steals a plain claude session.
   out=$(env -u CLAUDECODE CURSOR_AGENT=1 "$HARNESS")
   [ "$out" = cursor ] || fail "CURSOR_AGENT alone must detect cursor, got '$out'"
-  out=$(env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CLAUDECODE=1 "$HARNESS")
+  out=$(env -u CURSOR_AGENT -u CURSOR_INVOKED_AS FM_TEST_DISABLE_OMP_ANCESTRY=1 CLAUDECODE=1 "$HARNESS")
   [ "$out" = claude ] || fail "CLAUDECODE alone must still detect claude, got '$out'"
   # A CURSOR_* variable that is not the invocation identity proves nothing.
-  out=$(env -u CURSOR_AGENT CLAUDECODE=1 CURSOR_API_ENDPOINT=https://example \
+  out=$(env -u CURSOR_AGENT FM_TEST_DISABLE_OMP_ANCESTRY=1 CLAUDECODE=1 CURSOR_API_ENDPOINT=https://example \
         CURSOR_INVOKED_AS=something-else "$HARNESS")
   [ "$out" = claude ] \
     || fail "an unrelated CURSOR_* setting must not claim the cursor identity, got '$out'"
@@ -207,6 +211,12 @@ delete env.CURSOR_INVOKED_AS;
 delete env.CLAUDECODE;
 delete env.PI_CODING_AGENT;
 delete env.GROK_AGENT;
+delete env.PI_SESSION_FILE;
+delete env.PI_ARTIFACTS_DIR;
+delete env.PI_EVAL_LOCAL_ROOTS;
+delete env.PI_TOOL_BRIDGE_SESSION;
+delete env.PI_TOOL_BRIDGE_TOKEN;
+delete env.PI_TOOL_BRIDGE_URL;
 const result = spawnSync(process.argv[2], [], { encoding: 'utf8', env });
 process.stdout.write(result.stdout);
 process.stderr.write(result.stderr);

@@ -131,7 +131,7 @@ test_no_profile_keeps_claude_profile_defaults() {
   assert_meta_profile "$HOME_DIR/state/$id.meta" claude default default
 
   launch=$(cat "$LAUNCH_LOG")
-  expected="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions \"\$('${ROOT}/bin/fm-operational-input.sh' encode launch-brief < '$HOME_DIR/data/$id/brief.md')\""
+  expected="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u PI_SESSION_FILE -u PI_ARTIFACTS_DIR -u PI_EVAL_LOCAL_ROOTS -u PI_TOOL_BRIDGE_SESSION -u PI_TOOL_BRIDGE_TOKEN -u PI_TOOL_BRIDGE_URL CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --dangerously-skip-permissions \"\$('${ROOT}/bin/fm-operational-input.sh' encode launch-brief < '$HOME_DIR/data/$id/brief.md')\""
   [ "$launch" = "$expected" ] || fail "no-profile claude launch did not use the canonical launch kind"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "no --model/--effort records defaults and types the claude launch instructions"
 }
@@ -736,7 +736,7 @@ test_claude_forwards_firstmate_config_dir_when_set() {
   status=$?
   expect_code 0 "$status" "claude spawn with CLAUDE_CONFIG_DIR set should succeed"
   launch=$(cat "$LAUNCH_LOG")
-  assert_contains "$launch" "CLAUDE_CONFIG_DIR='/opt/test/claude-work' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude" \
+  assert_contains "$launch" "CLAUDE_CONFIG_DIR='/opt/test/claude-work' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u PI_SESSION_FILE -u PI_ARTIFACTS_DIR -u PI_EVAL_LOCAL_ROOTS -u PI_TOOL_BRIDGE_SESSION -u PI_TOOL_BRIDGE_TOKEN -u PI_TOOL_BRIDGE_URL CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude" \
     "claude launch did not forward firstmate's CLAUDE_CONFIG_DIR to the crewmate pane"
   pass "claude forwards firstmate's CLAUDE_CONFIG_DIR so the crewmate uses the same credential store"
 }
@@ -772,6 +772,27 @@ test_non_claude_harness_ignores_config_dir() {
   assert_not_contains "$launch" "CLAUDE_CONFIG_DIR=" \
     "non-claude harness launch must not receive the claude-specific config-dir prefix"
   pass "non-claude harnesses do not receive the claude CLAUDE_CONFIG_DIR prefix"
+}
+
+test_omp_threads_model_effort_and_trusted_extension() {
+  local rec id out status launch ext
+  id=profile-omp-z20
+  rec=$(make_spawn_case profile-omp omp "$id")
+  read_case_record "$rec"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --model openai-codex/gpt-5.5 --effort max)
+  status=$?
+  expect_code 0 "$status" "OMP spawn with profile flags should succeed"
+  assert_meta_profile "$HOME_DIR/state/$id.meta" omp openai-codex/gpt-5.5 max
+  launch=$(cat "$LAUNCH_LOG")
+  ext="$HOME_DIR/state/$id.omp-ext.ts"
+  assert_contains "$launch" "omp --yolo --model 'openai-codex/gpt-5.5' --thinking 'max' --trusted-extension '$ext'" \
+    "OMP launch did not thread autonomy, model, effort, and trusted extension"
+  assert_contains "$launch" "-u PI_TOOL_BRIDGE_SESSION" \
+    "OMP launch must clear stale parent tool-bridge identity before starting the child"
+  assert_present "$ext" "OMP worker extension was not written"
+  assert_grep '"--source", "omp-ext"' "$ext" "OMP worker extension does not write the omp-ext busy source"
+  pass "OMP receives model/effort flags and a trusted worker extension"
 }
 
 test_active_dispatch_profile_does_not_block_secondmate_launch() {
@@ -822,6 +843,7 @@ test_batch_forwards_shared_profile_flags
 test_claude_forwards_firstmate_config_dir_when_set
 test_claude_omits_config_dir_prefix_when_unset
 test_non_claude_harness_ignores_config_dir
+test_omp_threads_model_effort_and_trusted_extension
 test_active_dispatch_profile_does_not_block_secondmate_launch
 
 echo "# all fm-spawn-dispatch-profile tests passed"

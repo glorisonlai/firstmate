@@ -57,7 +57,7 @@ set -u
 # ambient CLAUDECODE=1, the pi-signed ancestry case resolves "claude". Drop the
 # ambient markers so what this suite asserts does not depend on which harness it
 # was launched from; every case states the marker it means to test.
-unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS
+unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT CURSOR_INVOKED_AS PI_SESSION_FILE PI_ARTIFACTS_DIR PI_EVAL_LOCAL_ROOTS PI_TOOL_BRIDGE_SESSION PI_TOOL_BRIDGE_TOKEN PI_TOOL_BRIDGE_URL
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 fm_git_identity fmtest fmtest@example.com
@@ -83,8 +83,8 @@ test_harness_resolution() {
     mkdir -p "$cfg"
     [ "$crew" = "-" ] || printf '%s\n' "$crew" > "$cfg/crew-harness"
     [ "$sm" = "-" ] || printf '%s\n' "$sm" > "$cfg/secondmate-harness"
-    got_sm=$(CLAUDECODE=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate)
-    got_crew=$(CLAUDECODE=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" crew)
+    got_sm=$(CLAUDECODE=1 FM_TEST_DISABLE_OMP_ANCESTRY=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate)
+    got_crew=$(CLAUDECODE=1 FM_TEST_DISABLE_OMP_ANCESTRY=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" crew)
     [ "$got_sm" = "$exp_sm" ] || fail "$label: secondmate resolved '$got_sm', expected '$exp_sm'"
     [ "$got_crew" = "$exp_crew" ] || fail "$label: crew resolved '$got_crew', expected '$exp_crew'"
   done <<'ROWS'
@@ -140,9 +140,9 @@ test_secondmate_model_effort_tokens() {
     cfg="$case_dir/config"
     mkdir -p "$cfg"
     [ "$line" = ABSENT ] || printf '%b\n' "$line" > "$cfg/secondmate-harness"
-    got_h=$(CLAUDECODE=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate)
-    got_m=$(CLAUDECODE=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate-model)
-    got_e=$(CLAUDECODE=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate-effort)
+    got_h=$(CLAUDECODE=1 FM_TEST_DISABLE_OMP_ANCESTRY=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate)
+    got_m=$(CLAUDECODE=1 FM_TEST_DISABLE_OMP_ANCESTRY=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate-model)
+    got_e=$(CLAUDECODE=1 FM_TEST_DISABLE_OMP_ANCESTRY=1 FM_CONFIG_OVERRIDE="$cfg" "$ROOT/bin/fm-harness.sh" secondmate-effort)
     [ "$got_h" = "$exp_harness" ] || fail "$label: harness resolved '$got_h', expected '$exp_harness'"
     [ "$got_m" = "$exp_model" ] || fail "$label: model resolved '$got_m', expected '$exp_model'"
     [ "$got_e" = "$exp_effort" ] || fail "$label: effort resolved '$got_e', expected '$exp_effort'"
@@ -222,6 +222,85 @@ SH
   fi
 
   pass "pi-signed identity: authoritative launch selection distinguishes shared wrapper ancestry"
+}
+
+test_omp_detection_and_session_lock_identity() {
+  local dir fakebin got err status
+  dir="$TMP_ROOT/omp-identity"
+  fakebin=$(fm_fakebin "$dir")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+set -u
+field= pid=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) field=$2; shift 2 ;;
+    -p) pid=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$pid:$field:${FM_TEST_OMP_SHAPE:-bun}" in
+  700:comm=:bun) printf '%s\n' '/opt/homebrew/bin/bun' ;;
+  700:args=:bun) printf '%s\n' 'bun /Users/test/.bun/bin/omp --model openai-codex/gpt-5.5' ;;
+  700:ppid=:*) printf '%s\n' 1 ;;
+  701:comm=:exact) printf '%s\n' '/Users/test/.bun/bin/omp' ;;
+  701:args=:exact) printf '%s\n' 'omp --model openai-codex/gpt-5.5' ;;
+  701:ppid=:*) printf '%s\n' 1 ;;
+  702:comm=:not-omp) printf '%s\n' '/opt/homebrew/bin/bun' ;;
+  702:args=:not-omp) printf '%s\n' 'bun /tmp/compile-component.js' ;;
+  703:comm=:component) printf '%s\n' '/opt/omp/bin/tool' ;;
+  703:args=:component) printf '%s\n' 'tool' ;;
+  703:ppid=:*) printf '%s\n' 1 ;;
+  702:ppid=:*) printf '%s\n' 1 ;;
+  *:comm=:*) printf '%s\n' bash ;;
+  *:args=:*) printf '%s\n' bash ;;
+  *:ppid=:*) printf '%s\n' 700 ;;
+esac
+SH
+  chmod +x "$fakebin/ps"
+
+  got=$(CLAUDECODE=1 PI_SESSION_FILE=/tmp/omp-session.jsonl \
+    PI_TOOL_BRIDGE_SESSION=python:session:/tmp/omp-session.jsonl:cwd:/tmp \
+    PI_TOOL_BRIDGE_URL=http://127.0.0.1:1 \
+    PATH="$fakebin:$BASE_PATH" "$ROOT/bin/fm-harness.sh")
+  [ "$got" = omp ] || fail "OMP bridge markers should outrank inherited CLAUDECODE, got '$got'"
+
+  got=$(env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u PI_SESSION_FILE -u PI_ARTIFACTS_DIR \
+    -u PI_EVAL_LOCAL_ROOTS -u PI_TOOL_BRIDGE_SESSION -u PI_TOOL_BRIDGE_TOKEN \
+    -u PI_TOOL_BRIDGE_URL FM_TEST_DISABLE_OMP_ANCESTRY=0 PATH="$fakebin:$BASE_PATH" "$ROOT/bin/fm-harness.sh")
+  [ "$got" = omp ] || fail "OMP bun launcher ancestry resolved '$got', expected omp"
+
+  err="$dir/fm-session-lock-ancestry.err"
+  got=$(PATH="$fakebin:$BASE_PATH" bash -c \
+    '. "$0/bin/fm-session-lock-lib.sh"; fm_harness_ancestry_pid' "$ROOT" 2>"$err")
+  [ "$got" = 700 ] || fail "session-lock OMP ancestry selected '$got', expected pid 700"
+  [ ! -s "$err" ] || fail "session-lock OMP ancestry wrote unexpected stderr: $(cat "$err")"
+
+  PATH="$fakebin:$BASE_PATH" bash -c \
+    '. "$0/bin/fm-session-lock-lib.sh"; kill() { return 0; }; FM_TEST_OMP_SHAPE=exact fm_harness_pid_alive 701' \
+    "$ROOT" || fail "session-lock liveness rejected exact omp holder"
+  PATH="$fakebin:$BASE_PATH" bash -c \
+    '. "$0/bin/fm-session-lock-lib.sh"; kill() { return 0; }; FM_TEST_OMP_SHAPE=not-omp fm_harness_pid_alive 702' \
+    "$ROOT" >/dev/null 2>&1; status=$?
+  expect_code 1 "$status" "session-lock liveness accepted an unrelated bun script as OMP"
+  PATH="$fakebin:$BASE_PATH" bash -c \
+    '. "$0/bin/fm-session-lock-lib.sh"; kill() { return 0; }; FM_TEST_OMP_SHAPE=component fm_harness_pid_alive 703' \
+    "$ROOT" >/dev/null 2>&1; status=$?
+  expect_code 1 "$status" "session-lock liveness accepted an arbitrary executable under an omp directory"
+
+  PATH="$fakebin:$BASE_PATH" bash -c '. "$0/bin/fm-omp-lib.sh"; fm_omp_process_matches /opt/tools/omp ""' "$ROOT" \
+    || fail "OMP process helper rejected an exact omp basename"
+  PATH="$fakebin:$BASE_PATH" bash -c '. "$0/bin/fm-omp-lib.sh"; fm_omp_process_matches bun "bun /opt/tools/omp --model test"' "$ROOT" \
+    || fail "OMP process helper rejected a Bun launcher pointing at omp"
+  PATH="$fakebin:$BASE_PATH" bash -c '. "$0/bin/fm-omp-lib.sh"; fm_omp_process_matches node "node /opt/tools/omp --model test"' "$ROOT" \
+    || fail "OMP process helper rejected a Node launcher pointing at omp"
+  PATH="$fakebin:$BASE_PATH" bash -c '. "$0/bin/fm-omp-lib.sh"; fm_omp_process_matches python "python /opt/tools/omp"' "$ROOT" >/dev/null 2>&1; status=$?
+  expect_code 1 "$status" "OMP process helper accepted a Python interpreter as an OMP launcher"
+  PATH="$fakebin:$BASE_PATH" bash -c '. "$0/bin/fm-omp-lib.sh"; fm_omp_process_matches bun "bun /opt/tools/omp-preview"' "$ROOT" >/dev/null 2>&1; status=$?
+  expect_code 1 "$status" "OMP process helper accepted an inexact omp-preview script"
+
+  pass "OMP identity: bridge markers, Bun launcher ancestry, and session-lock liveness agree"
 }
 
 test_dash_leading_process_names_are_basename_operands() {
@@ -454,7 +533,7 @@ spawn_secondmate() {
   local spawn_args=("$id" "$home")
   [ -n "$harness" ] && spawn_args+=("$harness")
   spawn_args+=(--secondmate)
-  PATH="$fakebin:$BASE_PATH" TMUX='' CLAUDECODE=1 \
+  PATH="$fakebin:$BASE_PATH" TMUX='' CLAUDECODE=1 FM_TEST_DISABLE_OMP_ANCESTRY=1 \
     FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$world/home" \
     FM_STATE_OVERRIDE="$world/home/state" FM_DATA_OVERRIDE="$world/home/data" \
     FM_PROJECTS_OVERRIDE="$world/home/projects" FM_CONFIG_OVERRIDE="$world/home/config" \
@@ -2551,6 +2630,7 @@ test_harness_resolution
 test_cursor_marker_detection
 test_secondmate_model_effort_tokens
 test_pi_signed_detection_and_session_lock_identity
+test_omp_detection_and_session_lock_identity
 test_dash_leading_process_names_are_basename_operands
 test_propagate_lib
 test_spawn_split_and_inherit
