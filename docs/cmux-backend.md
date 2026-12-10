@@ -99,6 +99,11 @@ An unstructured bare prompt is `unknown`, and a slash-popup placeholder remains 
 cmux exposes no native generic agent busy signal, so supervision uses capture/hash polling for screen changes and each harness adapter's semantic lifecycle for worker state.
 Grok alone retains its isolated rendered-tail fallback.
 
+A secondmate workspace is created and supervised entirely by the primary home.
+The spawn records the workspace in the parent's task metadata with the parent's scoped title, exactly as a zellij secondmate tab is, because every parent-side read, doorbell ring, capture, and kill resolves that label in parent context.
+The secondmate home itself never reads its own workspace by label.
+cmux has no recovery-grade agent-process classifier, so a dead secondmate is reported inconclusive and never auto-respawned; bring it back with `bin/fm-spawn.sh <id> --secondmate` or retire it explicitly.
+
 A task workspace's last surface cannot be closed directly.
 Cleanup owns the whole workspace and uses `close-workspace`.
 cmux also refuses to remove the only workspace in a macOS window while returning a misleading success response.
@@ -116,7 +121,8 @@ Real tests share the captain's running app rather than creating an isolated cmux
 
 - cmux is experimental, macOS-only, GUI-first, and requires the app running.
 - Socket access requires a one-time manual Settings change.
-- Secondmate spawns are unsupported until a per-home lifecycle design is verified.
+- Secondmate spawns are supported: a `--secondmate` workspace carries the PRIMARY home's scoped label exactly like a zellij tab, because the task record and every supervision read, ring, capture, and kill run in the parent's context.
+- A dead cmux secondmate stays inconclusive: cmux has no recovery-grade agent-process classifier, so the session-start liveness sweep and the watcher tick report it rather than auto-respawn it (the zellij posture).
 - There is no native busy or push-event signal.
 - A target can disappear after structural readiness and before the operation.
 - The only-workspace cleanup path leaves a fresh default workspace and cannot close the window.

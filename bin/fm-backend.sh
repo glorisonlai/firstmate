@@ -587,7 +587,7 @@ fm_backend_capability() {  # <backend> <cap>
     cmux)
       cap_visible_capture=no cap_push=no cap_keys='Escape Enter C-c C-u'
       cap_state_verified=no cap_exit=yes cap_relaunch=no
-      cap_secondmate=no cap_remote_secondmate=no cap_supervisor=no
+      cap_secondmate=yes cap_remote_secondmate=no cap_supervisor=no
       cap_required_tools='cmux jq treehouse'
       ;;
     paseo)
@@ -1826,10 +1826,13 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
 # `missing` only in this recovery-grade view. The Rex adapter classifies its
 # structured process view (foreground process and ancestors) through the same
 # shared classifier and reads a structured not-found as `missing`. Zellij
-# remains unverified because
-# its secondmate ghost-tab and agent-process recovery path has not been
-# empirically validated. Orca, cmux, paseo, and tern do not support secondmate
-# spawns. The t3code adapter maps the thread's V2 status through its one status
+# remains unverified because its secondmate ghost-tab and agent-process
+# recovery path has not been empirically validated. cmux likewise stays
+# unverified: its secondmate spawn is now supported, but its ghost-workspace
+# and agent-process recovery path has not been empirically validated either,
+# so a dead cmux secondmate is reported inconclusive rather than auto-respawned.
+# Orca, paseo, tern, and hc do not support secondmate spawns. The t3code
+# adapter maps the thread's V2 status through its one status
 # table (bin/backends/t3code.sh); there is no process to attribute locally.
 # Tern answers through the same process classifier from `tern process`, but
 # bin/fm-control-lib.sh's fm_control_backend_state_verified does not list it, so

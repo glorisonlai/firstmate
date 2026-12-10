@@ -332,7 +332,7 @@ Both recorded runtime identities now classify the exact `pi-launcher` foreground
 Backend applicability was reviewed across every spawn adapter.
 Tmux needs the exact `pi-launcher`, `pi-signed`, `pi`, and `Pi` process identities for recovery-grade liveness.
 Herdr uses native registered-agent state and needs no process-name branch.
-Zellij has no verified recovery-grade agent process probe, while Orca, cmux, and tern do not support secondmate spawns, so those backends retain their existing generic ordinary-launch semantics without a new secondmate liveness matcher.
+Zellij and cmux have no verified recovery-grade agent process probe, while Orca, paseo, tern, and hc do not support secondmate spawns, so those backends retain their existing generic ordinary-launch semantics without a new secondmate liveness matcher; a cmux secondmate is therefore reported inconclusive rather than auto-respawned, exactly as a zellij one is.
 
 The current classifier matrix and its refresh guard are recorded in [Composer classification matrix](#composer-classification-matrix), with portable shape coverage in `tests/fm-composer-lib.test.sh` and `tests/fm-composer-ghost.test.sh`.
 Kimi pointer delivery and OpenCode busy-queue behavior remain pinned by `tests/fm-kimi-harness.test.sh`, `tests/fm-tmux-submit-busy.test.sh`, and `tests/fm-composer-lib.test.sh`.
@@ -2484,6 +2484,10 @@ tests/fm-backend-cmux-smoke.test.sh
 ```
 
 The real smoke proves socket access, fresh readiness, current-path probing, send and keys, bounded capture, title identity, and guarded exact cleanup.
+
+The secondmate lifecycle smoke was verified on 2026-12-10 with cmux 0.64.25 build 106 on macOS aarch64.
+The real app accepted a `--secondmate`-shaped workspace created in parent context, resolved it by the parent-side expected label, submitted a doorbell-shaped two-step line through `fm_backend_cmux_send_text_line`, listed it by its plain `fm-` label in `fm_backend_cmux_list_live`, and removed it through the guarded close.
+The full `fm-spawn.sh --secondmate` pipeline itself was not driven live here because it needs a seeded home and an installed harness; the spawn gate and per-home scoping are covered portably in `tests/fm-backend-cmux.test.sh` and `tests/fm-backend.test.sh`.
 
 ### Claude composer confirmation
 

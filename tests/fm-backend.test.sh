@@ -942,7 +942,7 @@ test_backend_capability_table_matches_prior_name_lists() {
         state-verified) yes_list="tmux herdr rex t3code" ;;
         exit) yes_list="tmux herdr zellij orca cmux paseo rex tern hc" ;;
         relaunch) yes_list="tmux herdr rex" ;;
-        secondmate) yes_list="tmux herdr zellij rex t3code" ;;
+        secondmate) yes_list="tmux herdr zellij cmux rex t3code" ;;
         remote-secondmate) yes_list="herdr rex" ;;
         supervisor) yes_list="tmux herdr rex t3code" ;;
       esac

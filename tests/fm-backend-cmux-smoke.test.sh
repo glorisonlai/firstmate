@@ -38,9 +38,11 @@ PING_STATE=$(fm_backend_cmux_ping_state)
 
 WS1=""
 WS2=""
+WS3=""
 cleanup_all() {
   [ -z "$WS1" ] || cmux_safe_close_workspace "$WS1" "fm-test-smoke1"
   [ -z "$WS2" ] || cmux_safe_close_workspace "$WS2" "fm-test-smoke2"
+  [ -z "$WS3" ] || cmux_safe_close_workspace "$WS3" "fm-test-smoke2nd"
 }
 trap cleanup_all EXIT
 
@@ -183,6 +185,60 @@ case "$live" in
   *) fail "list_live did not report the freshly created task workspace by title"$'\n'"--- got ---"$'\n'"$live" ;;
 esac
 pass "real cmux: list_live discovers a live task workspace by fm-<id> title"
+
+# --- secondmate lifecycle shape: capability, parent-context label, ring, close --
+# A full fm-spawn.sh --secondmate launch needs a seeded home and a harness, so
+# this exercises the adapter surface that launch rides on, against the real
+# app: the capability answer, a workspace created exactly as a secondmate's
+# parent-side supervision sees it (parent-home scoped title), a doorbell-shaped
+# ring through the composed submit path, and a guarded close of that workspace
+# by its parent-side label - the same primitives retirement uses.
+CAP=$(fm_backend_capability cmux secondmate)
+[ "$CAP" = yes ] || fail "fm_backend_capability cmux secondmate should now answer yes, got '$CAP'"
+pass "real cmux: the capability table accepts a --secondmate spawn on backend=cmux"
+
+LABEL3="fm-test-smoke2nd"
+TASK_IDS3=$(fm_backend_cmux_create_task "$LABEL3" /tmp) || fail "secondmate-shaped create_task failed"
+read -r WS3 SF3 <<EOF
+$TASK_IDS3
+EOF
+[ -n "$WS3" ] && [ -n "$SF3" ] || fail "secondmate-shaped create_task returned no ids"
+TARGET3="$WS3:$SF3"
+# Parent-context supervision resolves this workspace by the recorded task
+# label, never by raw id: the ready check with the expected label is what every
+# ring and capture path passes.
+fm_backend_cmux_target_ready "$TARGET3" "$LABEL3" \
+  || fail "target_ready with the secondmate's expected label should find the workspace"
+pass "real cmux: a secondmate-shaped workspace is reachable by its parent-side expected label"
+
+# The doorbell ring form: typed once, then Enter, through the shared submit
+# machinery (fm_task_inbox_ring uses send_text_submit exactly like this).
+sleep 0.3
+fm_backend_cmux_send_text_line "$TARGET3" 'echo fm-doorbell-line' "$LABEL3" \
+  || fail "send_text_line with expected label failed on the secondmate-shaped workspace"
+sleep 0.5
+out=$(fm_backend_cmux_capture "$TARGET3" 20 "$LABEL3") || fail "capture with expected label failed"
+case "$out" in
+  *fm-doorbell-line*) : ;;
+  *) fail "secondmate-shaped ring did not submit"$'\n'"$out" ;;
+esac
+pass "real cmux: the doorbell-shaped two-step submit lands and is capturable on a secondmate-shaped workspace"
+
+# Recovery discovery must list it by its plain fm-<id> label, and a guarded
+# close (the retirement primitive) must remove it.
+live=$(fm_backend_cmux_list_live)
+case "$live" in
+  *"$LABEL3"*) : ;;
+  *) fail "list_live did not discover the secondmate-shaped workspace"$'\n'"--- got ---"$'\n'"$live" ;;
+esac
+pass "real cmux: list_live discovers a secondmate-shaped workspace by its plain label"
+
+cmux_safe_close_workspace "$WS3" "$LABEL3" || fail "guarded close of the secondmate-shaped workspace refused"
+sleep 0.5
+STILL3=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null | jq -r --arg id "$WS3" '.workspaces[]? | select(.id == $id) | .id' 2>/dev/null)
+[ -z "$STILL3" ] || fail "guarded close did not remove the secondmate-shaped workspace"
+WS3=""
+pass "real cmux: the guarded close removes the secondmate-shaped workspace (retirement primitive)"
 
 cleanup_all
 trap - EXIT

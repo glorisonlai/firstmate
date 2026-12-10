@@ -496,6 +496,31 @@ test_create_task_creates_and_parses_ids() {
   pass "fm_backend_cmux_create_task: creates a workspace and parses workspace_id/surface_id from list responses"
 }
 
+test_create_task_retries_delayed_workspace_visibility() {
+  local dir fb out title log_text
+  dir="$TMP_ROOT/create-task-delayed"; mkdir -p "$dir/responses"
+  title=$(cmux_expected_scoped_title fm-delayed)
+  # 1: pre-create duplicate check -> no match. 2: new-workspace (silent on
+  # success; its queued response is never read). 3: the first bounded probe
+  # finds nothing yet - cmux has accepted creation but not published it.
+  # 4: still nothing. 5: the next bounded probe observes the new workspace.
+  # 6: list-panes -> default surface id.
+  printf '{"workspaces":[]}' > "$dir/responses/1.out"
+  printf '{"workspaces":[]}' > "$dir/responses/3.out"
+  printf '{"workspaces":[]}' > "$dir/responses/4.out"
+  cmux_workspace_list_response "$dir" 5 "bbbbbbbb-1111-1111-1111-111111111111" "$title"
+  cmux_panes_response "$dir" 6 "cccccccc-2222-2222-2222-222222222222"
+  fb=$(make_cmux_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
+    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-delayed /tmp/proj' "$ROOT" )
+  [ "$out" = "bbbbbbbb-1111-1111-1111-111111111111 cccccccc-2222-2222-2222-222222222222" ] \
+    || fail "create_task should resolve a workspace published after the first probe, got '$out'"
+  log_text=$(cat "$dir/log")
+  [ "$(printf '%s\n' "$log_text" | grep -c $'\x1f''workspace'$'\x1f''list'$'\x1f''--json')" -eq 4 ] \
+    || fail "create_task should retry workspace lookup after creation"
+  pass "fm_backend_cmux_create_task: retries delayed workspace visibility"
+}
+
 # --- target_ready / capture ---------------------------------------------------
 
 test_target_ready_fails_when_target_absent() {
@@ -1086,19 +1111,25 @@ test_list_live_filters_by_title_prefix() {
   pass "fm_backend_cmux_list_live: lists only this home's scoped task workspaces using plain fm-<id> labels"
 }
 
-# --- fm-spawn.sh: --secondmate refuses backend=cmux --------------------------
+# --- fm-spawn.sh: --secondmate accepts backend=cmux --------------------------
 
-test_secondmate_spawn_refuses_cmux_backend() {
-  local dir state data config projects out status
-  dir="$TMP_ROOT/secondmate-refuse"; state="$dir/state"; data="$dir/data"; config="$dir/config"; projects="$dir/projects"
+test_secondmate_spawn_accepts_cmux_backend() {
+  local dir state data config projects out
+  dir="$TMP_ROOT/secondmate-accept"; state="$dir/state"; data="$dir/data"; config="$dir/config"; projects="$dir/projects"
   mkdir -p "$state" "$data" "$config" "$projects"
+  # Pin the harness so the spawn resolves past harness detection (as on CI
+  # runners with no agent ancestry), and let it run until the home check:
+  # the capability gate must NOT refuse backend=cmux anymore.
+  printf 'claude\n' > "$config/secondmate-harness"
   out=$( FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" FM_PROJECTS_OVERRIDE="$projects" \
     "$ROOT/bin/fm-spawn.sh" sm-cmux-test --secondmate --backend cmux 2>&1 )
-  status=$?
-  [ "$status" -ne 0 ] || fail "fm-spawn.sh should refuse a --secondmate spawn with --backend cmux"
-  assert_contains "$out" "does not support --secondmate" "fm-spawn.sh did not report the cmux secondmate refusal"
-  pass "fm-spawn.sh: refuses backend=cmux for --secondmate spawns (mirrors Orca's refusal; no secondmate launch design exists yet)"
+  assert_not_contains "$out" "does not support --secondmate" \
+    "fm-spawn.sh still refused a --secondmate spawn with --backend cmux"
+  assert_contains "$out" "no firstmate home supplied" \
+    "the --secondmate spawn should continue past backend selection to the home check"
+  pass "fm-spawn.sh: accepts backend=cmux for --secondmate spawns and proceeds to the home check"
 }
+
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-backend.sh"
@@ -1130,6 +1161,7 @@ test_ensure_running_fails_fast_on_denied_without_launching
 test_ensure_running_fails_fast_on_unauth_without_launching
 test_create_task_refuses_duplicate_label
 test_create_task_creates_and_parses_ids
+test_create_task_retries_delayed_workspace_visibility
 test_target_ready_fails_when_target_absent
 test_target_ready_checks_expected_label
 test_target_ready_rejects_label_mismatch
@@ -1163,4 +1195,4 @@ test_kill_adds_sibling_when_last_in_window
 test_kill_is_best_effort_when_close_workspace_fails
 test_kill_recovers_stale_target_by_label
 test_list_live_filters_by_title_prefix
-test_secondmate_spawn_refuses_cmux_backend
+test_secondmate_spawn_accepts_cmux_backend
