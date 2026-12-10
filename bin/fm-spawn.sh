@@ -2722,7 +2722,7 @@ elif [ "$KIND" = secondmate ]; then
     ;;
   esac
 else
-  PROJ=${POS[1]}
+  PROJ=${POS[1]:-}
   ARG3=${POS[2]:-}
 fi
 [ -z "$HARNESS_ARG" ] || ARG3=$HARNESS_ARG
@@ -5441,6 +5441,13 @@ EOF
     T="$ZELLIJ_SES:$ZELLIJ_PANE_ID"
     ;;
   cmux)
+    # cmux has one app-global workspace namespace with no session layer, and
+    # workspace titles are scoped by the creating home's FM_HOME label
+    # (bin/fm-backend-hometag-lib.sh). A --secondmate spawn deliberately keeps
+    # the PARENT home's label, exactly like zellij: the secondmate's task
+    # record lives in the parent's state and every parent-side read, ring,
+    # capture, and kill resolves the label in parent context, while the
+    # secondmate home never reads its own workspace by label.
     fm_backend_cmux_container_ensure || exit 1
     CMUX_TASK_IDS=$(fm_backend_cmux_create_task "$W" "$PROJ_ABS") || exit 1
     read -r CMUX_WORKSPACE_ID CMUX_SURFACE_ID <<EOF
