@@ -2485,6 +2485,10 @@ tests/fm-backend-cmux-smoke.test.sh
 
 The real smoke proves socket access, fresh readiness, current-path probing, send and keys, bounded capture, title identity, and guarded exact cleanup.
 
+The secondmate lifecycle smoke was verified on 2026-12-10 with cmux 0.64.25 build 106 on macOS aarch64.
+The real app accepted a `--secondmate`-shaped workspace created in parent context, resolved it by the parent-side expected label, submitted a doorbell-shaped two-step line through `fm_backend_cmux_send_text_line`, listed it by its plain `fm-` label in `fm_backend_cmux_list_live`, and removed it through the guarded close.
+The full `fm-spawn.sh --secondmate` pipeline itself was not driven live here because it needs a seeded home and an installed harness; the spawn gate and per-home scoping are covered portably in `tests/fm-backend-cmux.test.sh` and `tests/fm-backend.test.sh`.
+
 ### Claude composer confirmation
 
 The borderless Claude composer confirmation was verified on 2026-08-09 with cmux 0.64.22 build 102 and Claude Code 2.1.226 on macOS aarch64.
